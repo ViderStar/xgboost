@@ -524,6 +524,8 @@ void ReshapeInfo(bst_idx_t n_samples, linalg::Matrix<float>* p_info, StringView 
 }  // namespace
 
 void MetaInfo::SetInfo(Context const& ctx, StringView key, StringView in_array) {
+  // Sort again on the next use. The labels can be replaced even if a later check fails.
+  label_order_cache_.clear();
   Json j_interface = Json::Load(in_array);
   bool is_cuda{false};
   if (IsA<Array>(j_interface)) {

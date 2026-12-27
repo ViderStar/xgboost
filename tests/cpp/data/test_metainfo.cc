@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <xgboost/data.h>
 
+#include <limits>  // for numeric_limits
 #include <memory>
 #include <string>
 
@@ -16,6 +17,24 @@
 #include "xgboost/base.h"
 
 namespace xgboost {
+TEST(MetaInfo, LabelAbsSortAfterSetInfo) {
+  Context ctx;
+  MetaInfo info;
+
+  float labels[3] = {1.0f, -2.0f, 3.0f};
+  info.SetInfo(ctx, "label", Make1dInterfaceTest(labels, 3));
+  ASSERT_EQ(info.LabelAbsSort(&ctx), (std::vector<std::size_t>{0, 1, 2}));
+
+  float updated[3] = {3.0f, -2.0f, 1.0f};
+  info.SetInfo(ctx, "label", Make1dInterfaceTest(updated, 3));
+  ASSERT_EQ(info.LabelAbsSort(&ctx), (std::vector<std::size_t>{2, 1, 0}));
+
+  // The labels are replaced before the check fails.
+  float invalid[3] = {1.0f, std::numeric_limits<float>::infinity(), 2.0f};
+  EXPECT_THROW(info.SetInfo(ctx, "label", Make1dInterfaceTest(invalid, 3)), dmlc::Error);
+  ASSERT_EQ(info.LabelAbsSort(&ctx), (std::vector<std::size_t>{0, 2, 1}));
+}
+
 TEST(MetaInfo, GetSet) {
   xgboost::Context ctx;
   xgboost::MetaInfo info;
