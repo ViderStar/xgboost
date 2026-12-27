@@ -56,7 +56,7 @@ fn invalid_shape() {
         let err = message(DMatrix::csr(&[0], &[], &[], ncol));
         assert!(err.contains("columns"), "{err}");
     }
-    let err = message(DMatrix::dense(&[], 1 << 33, 0, f32::NAN));
+    let err = message(DMatrix::dense(&[], 1 << 20, 0, f32::NAN));
     assert!(err.contains("columns"), "{err}");
 }
 
