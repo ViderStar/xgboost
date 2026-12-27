@@ -1,0 +1,48 @@
+name: XGBoost CI (Rust)
+
+on:
+  push:
+    branches:
+      - master
+      - 'release_*'
+  pull_request:
+
+permissions:
+  contents: read # to fetch code (actions/checkout)
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-package:
+    name: Build and test the Rust package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: 'true'
+      - name: Build libxgboost
+        run: |
+          cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j$(nproc)
+      - name: Check formatting, lints and documentation
+        working-directory: rust-package
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo doc --no-deps
+      - name: Check that the committed bindings are up to date
+        run: |
+          cargo install bindgen-cli --version 0.73.2 --locked
+          rust-package/xgboost-sys/generate-bindings.sh
+          git diff --exit-code rust-package/xgboost-sys/src/bindings.rs
+      - name: Run tests
+        working-directory: rust-package
+        run: |
+          python3 -m venv target/python
+          target/python/bin/pip install numpy scipy
+          XGBOOST_PYTHON=$PWD/target/python/bin/python cargo test -- --include-ignored

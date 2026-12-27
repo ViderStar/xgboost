@@ -1,0 +1,11 @@
+[package]
+name = "xgboost"
+description = "Rust binding for XGBoost"
+readme = "../README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+xgboost-sys = { path = "../xgboost-sys", version = "=3.6.0-dev" }

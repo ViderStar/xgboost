@@ -1,0 +1,13 @@
+[package]
+name = "xgboost-sys"
+description = "Raw FFI bindings to the XGBoost C API"
+links = "xgboost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Generated declarations only, there is nothing to test.
+[lib]
+test = false
+doctest = false
