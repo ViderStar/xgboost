@@ -28,6 +28,7 @@
 mod booster;
 mod dmatrix;
 mod error;
+mod thread_exit;
 
 pub use booster::{Booster, ModelFormat, PredictOptions, Prediction};
 pub use dmatrix::DMatrix;

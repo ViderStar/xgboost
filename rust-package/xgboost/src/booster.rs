@@ -6,6 +6,7 @@ use xgboost_sys as sys;
 
 use crate::dmatrix::DMatrix;
 use crate::error::{check, cstring, Error, Result};
+use crate::thread_exit;
 
 /// Encoding of a serialized model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,10 +41,23 @@ pub struct Prediction {
 /// A gradient boosting model.
 ///
 /// `Booster` is `Send` but not `Sync`: the library configures the model lazily, so even calls
-/// taking `&self` may modify it.  To predict from several threads, give each thread its own
-/// copy made with [`Booster::save_to_buffer`].
+/// taking `&self` may modify it.
+///
+/// After [`Booster::set_params`] or [`Booster::update`] fails inside XGBoost, the model may be
+/// left in an invalid state, and all later calls return an error.
+///
+/// # Thread-locals
+///
+/// XGBoost has thread-locals of its own, which limits what Rust thread-locals can do:
+///
+/// - On Linux (glibc) and macOS a booster may be stored in a `thread_local!`.  If XGBoost's
+///   state is gone by the time it is dropped, it is leaked.  Do not do this on other platforms,
+///   the process may crash when the thread exits.
+/// - Do not call methods from the destructor of a thread-local, on any platform.  Some return
+///   an error there, others may crash.
 pub struct Booster {
     handle: sys::BoosterHandle,
+    broken: bool,
 }
 
 // SAFETY: the handle is uniquely owned and the C++ object is not tied to the creating thread.
@@ -54,16 +68,23 @@ unsafe impl Send for Booster {}
 impl Booster {
     /// Create an untrained booster.
     pub fn new() -> Result<Self> {
+        thread_exit::check()?;
         let mut handle = ptr::null_mut();
         // SAFETY: a length of 0 allows a null list of matrices.
         check(unsafe { sys::XGBoosterCreate(ptr::null(), 0, &mut handle) })?;
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            broken: false,
+        })
     }
 
     /// Load a model saved by [`Booster::save_model`] or by any other XGBoost binding.
     ///
-    /// Only load models from a trusted source, XGBoost does not validate them thoroughly.
-    pub fn load_model(path: impl AsRef<Path>) -> Result<Self> {
+    /// # Safety
+    ///
+    /// The model must come from a trusted source.  XGBoost does not sanitize models, see its
+    /// [security page](https://xgboost.readthedocs.io/en/latest/security.html).
+    pub unsafe fn load_model(path: impl AsRef<Path>) -> Result<Self> {
         let path = path_to_cstring(path.as_ref())?;
         let booster = Self::new()?;
         // SAFETY: the handle is valid and `path` is NUL-terminated.
@@ -73,8 +94,10 @@ impl Booster {
 
     /// Load a model from memory, in either [`ModelFormat`].
     ///
-    /// Only load models from a trusted source, XGBoost does not validate them thoroughly.
-    pub fn load_from_buffer(buffer: &[u8]) -> Result<Self> {
+    /// # Safety
+    ///
+    /// The model must come from a trusted source, see [`Booster::load_model`].
+    pub unsafe fn load_from_buffer(buffer: &[u8]) -> Result<Self> {
         // XGBoost terminates the process on an empty buffer.
         if buffer.is_empty() {
             return Err(Error::new("model buffer is empty"));
@@ -98,14 +121,21 @@ impl Booster {
             .map(|(name, value)| format!("[{},{}]", json_string(name), json_string(value)))
             .collect();
         let config = cstring(format!(r#"{{"params":[{}]}}"#, pairs.join(",")))?;
+        let handle = self.handle()?;
         // SAFETY: the handle is valid and `config` is NUL-terminated.
-        check(unsafe { sys::XGBoosterSetParams(self.handle, config.as_ptr()) })
+        let result = check(unsafe { sys::XGBoosterSetParams(handle, config.as_ptr()) });
+        self.broken = result.is_err();
+        result
     }
 
     /// Run one boosting round on `dtrain`.
     pub fn update(&mut self, dtrain: &DMatrix, iteration: i32) -> Result<()> {
+        let handle = self.handle()?;
         // SAFETY: both handles are valid.
-        check(unsafe { sys::XGBoosterUpdateOneIter(self.handle, iteration, dtrain.handle()) })
+        let result =
+            check(unsafe { sys::XGBoosterUpdateOneIter(handle, iteration, dtrain.handle()) });
+        self.broken = result.is_err();
+        result
     }
 
     /// Evaluate the configured metrics, returning a line like `[0]\ttrain-rmse:0.5`.
@@ -117,10 +147,11 @@ impl Booster {
             .collect::<Result<Vec<CString>>>()?;
         let mut names: Vec<_> = names.iter().map(|n| n.as_ptr()).collect();
         let mut out = ptr::null();
+        let handle = self.handle()?;
         // SAFETY: `handles` and `names` both have `data.len()` valid elements.
         check(unsafe {
             sys::XGBoosterEvalOneIter(
-                self.handle,
+                handle,
                 iteration,
                 handles.as_mut_ptr(),
                 names.as_mut_ptr(),
@@ -154,10 +185,11 @@ impl Booster {
         let mut shape = ptr::null();
         let mut dim = 0;
         let mut values = ptr::null();
+        let handle = self.handle()?;
         // SAFETY: both handles are valid and the output pointers are writable.
         check(unsafe {
             sys::XGBoosterPredictFromDMatrix(
-                self.handle,
+                handle,
                 data.handle(),
                 config.as_ptr(),
                 &mut shape,
@@ -180,8 +212,9 @@ impl Booster {
     /// Save the model to a file.  A `.json` extension selects JSON, otherwise UBJSON is used.
     pub fn save_model(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path_to_cstring(path.as_ref())?;
+        let handle = self.handle()?;
         // SAFETY: the handle is valid and `path` is NUL-terminated.
-        check(unsafe { sys::XGBoosterSaveModel(self.handle, path.as_ptr()) })
+        check(unsafe { sys::XGBoosterSaveModel(handle, path.as_ptr()) })
     }
 
     /// Serialize the model into memory.
@@ -192,9 +225,10 @@ impl Booster {
         };
         let mut len = 0;
         let mut out = ptr::null();
+        let handle = self.handle()?;
         // SAFETY: the handle is valid and the output pointers are writable.
         check(unsafe {
-            sys::XGBoosterSaveModelToBuffer(self.handle, config.as_ptr(), &mut len, &mut out)
+            sys::XGBoosterSaveModelToBuffer(handle, config.as_ptr(), &mut len, &mut out)
         })?;
         // SAFETY: on success `out` has `len` bytes, copied before the next call.
         Ok(unsafe { copy(out.cast::<u8>(), len as usize) })
@@ -203,24 +237,40 @@ impl Booster {
     /// Number of boosting rounds in the model.
     pub fn num_boosted_rounds(&self) -> Result<usize> {
         let mut out = 0;
+        let handle = self.handle()?;
         // SAFETY: the handle is valid and `out` is writable.
-        check(unsafe { sys::XGBoosterBoostedRounds(self.handle, &mut out) })?;
+        check(unsafe { sys::XGBoosterBoostedRounds(handle, &mut out) })?;
         Ok(out as usize)
     }
 
     /// Number of features the model expects.
     pub fn num_features(&self) -> Result<usize> {
         let mut out = 0;
+        let handle = self.handle()?;
         // SAFETY: the handle is valid and `out` is writable.
-        check(unsafe { sys::XGBoosterGetNumFeature(self.handle, &mut out) })?;
+        check(unsafe { sys::XGBoosterGetNumFeature(handle, &mut out) })?;
         Ok(out as usize)
+    }
+
+    /// The handle, if the booster can still be used.
+    fn handle(&self) -> Result<sys::BoosterHandle> {
+        thread_exit::check()?;
+        if self.broken {
+            return Err(Error::new(
+                "the booster is unusable after an earlier error, create a new one",
+            ));
+        }
+        Ok(self.handle)
     }
 }
 
 impl Drop for Booster {
     fn drop(&mut self) {
-        // SAFETY: the handle is valid and not used afterwards.  Errors cannot be reported here.
-        unsafe { sys::XGBoosterFree(self.handle) };
+        // Leak the booster if the thread is too far into its exit to free it.
+        if thread_exit::alive() {
+            // SAFETY: the handle is valid and not used afterwards.  Errors cannot be reported.
+            unsafe { sys::XGBoosterFree(self.handle) };
+        }
     }
 }
 

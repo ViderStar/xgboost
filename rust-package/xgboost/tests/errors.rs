@@ -1,6 +1,6 @@
 mod common;
 
-use common::{regression, train, COLS, ROWS};
+use common::{regression, train, COLS, ROUNDS, ROWS};
 use xgboost::{Booster, DMatrix, Error, ModelFormat, Result};
 
 fn message<T>(result: Result<T>) -> String {
@@ -49,26 +49,55 @@ fn invalid_parameters() {
 }
 
 #[test]
-fn invalid_training_data() {
-    let mut data = DMatrix::dense(&[1.0; 4], 2, 2, f32::NAN).unwrap();
-    let mut booster = Booster::new().unwrap();
-    let err = message(booster.update(&data, 0));
-    assert!(!err.is_empty());
-
-    let err = message(data.set_labels(&[1.0]));
-    assert!(err.contains("label"), "{err}");
-
-    data.set_labels(&[1.0, 0.0]).unwrap();
-    data.set_group(&[3]).unwrap();
-    let mut booster = Booster::new().unwrap();
-    booster.set_params(&[("objective", "rank:ndcg")]).unwrap();
-    let err = message(booster.update(&data, 0));
-    assert!(err.contains("group"), "{err}");
-
-    let wider = DMatrix::dense(&[1.0; 2], 1, 2, f32::NAN).unwrap();
-    let (mut booster, _) = train(&regression());
-    let err = message(booster.update(&wider, 0));
+fn invalid_shape() {
+    for ncol in [0, usize::MAX] {
+        let err = message(DMatrix::dense(&[], 0, ncol, f32::NAN));
+        assert!(err.contains("columns"), "{err}");
+        let err = message(DMatrix::csr(&[0], &[], &[], ncol));
+        assert!(err.contains("columns"), "{err}");
+    }
+    let err = message(DMatrix::dense(&[], 1 << 33, 0, f32::NAN));
     assert!(err.contains("columns"), "{err}");
+}
+
+#[test]
+fn invalid_metadata() {
+    let mut data = DMatrix::dense(&[1.0; 4], 2, 2, f32::NAN).unwrap();
+    assert!(message(data.set_labels(&[1.0; 4])).contains("expected 2"));
+    assert!(message(data.set_labels(&[1.0, f32::NAN])).contains("finite"));
+    assert!(message(data.set_weights(&[1.0])).contains("expected 2"));
+    assert!(message(data.set_weights(&[1.0, -1.0])).contains("negative"));
+    assert!(message(data.set_weights(&[1.0, f32::INFINITY])).contains("finite"));
+    assert!(message(data.set_group(&[3])).contains("add up"));
+    assert!(message(data.set_group(&[u32::MAX, 3])).contains("add up"));
+
+    // Rejected values leave nothing behind.
+    data.set_labels(&[1.0, 0.0]).unwrap();
+    let mut booster = Booster::new().unwrap();
+    booster.update(&data, 0).unwrap();
+
+    data.set_group(&[2]).unwrap();
+    assert!(message(data.set_weights(&[1.0, 1.0])).contains("expected 1"));
+}
+
+#[test]
+fn unusable_after_error() {
+    let case = regression();
+    let mut booster = Booster::new().unwrap();
+    message(booster.set_params(&[("num_parallel_tree", "0")]));
+    assert!(message(booster.update(&case.data, ROUNDS)).contains("unusable"));
+    assert!(message(booster.predict(&case.data)).contains("unusable"));
+    assert!(message(booster.save_to_buffer(ModelFormat::Json)).contains("unusable"));
+
+    let unlabeled = DMatrix::dense(&[1.0; 4], 2, 2, f32::NAN).unwrap();
+    let mut booster = Booster::new().unwrap();
+    message(booster.update(&unlabeled, 0));
+    assert!(message(booster.set_params(&[])).contains("unusable"));
+
+    let wider = DMatrix::dense(&[1.0; COLS + 1], 1, COLS + 1, f32::NAN).unwrap();
+    let (mut booster, _) = train(&case);
+    assert!(message(booster.update(&wider, ROUNDS)).contains("columns"));
+    assert!(message(booster.predict(&case.data)).contains("unusable"));
 }
 
 #[test]
@@ -97,11 +126,10 @@ fn invalid_prediction() {
 
 #[test]
 fn invalid_model() {
-    message(Booster::load_model("/no/such/model.ubj"));
-    message(Booster::load_from_buffer(b""));
-    message(Booster::load_from_buffer(b"not a model"));
-
-    let (booster, _) = train(&regression());
-    let buffer = booster.save_to_buffer(ModelFormat::Json).unwrap();
-    message(Booster::load_from_buffer(&buffer[..buffer.len() / 2]));
+    // SAFETY: none of these is a model, the parser rejects them.
+    unsafe {
+        message(Booster::load_model("/no/such/model.ubj"));
+        message(Booster::load_from_buffer(b""));
+        message(Booster::load_from_buffer(b"not a model"));
+    }
 }

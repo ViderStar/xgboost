@@ -1,5 +1,6 @@
 mod common;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 use common::{binary, ranking, regression, train, Case, COLS, ROUNDS, ROWS};
@@ -19,14 +20,14 @@ fn check_round_trips(case: Case) {
 
     for format in [ModelFormat::Json, ModelFormat::Ubj] {
         let buffer = booster.save_to_buffer(format).unwrap();
-        let loaded = Booster::load_from_buffer(&buffer).unwrap();
+        let loaded = unsafe { Booster::load_from_buffer(&buffer) }.unwrap();
         assert_eq!(loaded.predict(&case.data).unwrap(), expected);
     }
     for extension in ["json", "ubj"] {
         let path =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.{extension}", case.name));
         booster.save_model(&path).unwrap();
-        let loaded = Booster::load_model(&path).unwrap();
+        let loaded = unsafe { Booster::load_model(&path) }.unwrap();
         assert_eq!(loaded.predict(&case.data).unwrap(), expected);
     }
 }
@@ -120,6 +121,22 @@ fn move_to_another_thread() {
         .join()
         .unwrap();
     assert_eq!(actual, expected);
+}
+
+/// The process must survive the thread exit, whatever was initialised first.
+#[test]
+fn stored_in_thread_local() {
+    thread_local!(static STORED: RefCell<Option<(Booster, DMatrix)>> = const { RefCell::new(None) });
+    let store = |booster: Booster| {
+        let data = regression().data;
+        booster.predict(&data).unwrap();
+        STORED.with(|s| *s.borrow_mut() = Some((booster, data)));
+    };
+    std::thread::spawn(move || store(train(&regression()).0))
+        .join()
+        .unwrap();
+    let (booster, _) = train(&regression());
+    std::thread::spawn(move || store(booster)).join().unwrap();
 }
 
 #[test]

@@ -12,7 +12,7 @@ From the root of the repository:
 
 ```bash
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+cmake --build build -j$(getconf _NPROCESSORS_ONLN)
 cd rust-package
 cargo test
 ```
@@ -39,4 +39,6 @@ Add new functions to `xgboost-sys/generate-bindings.sh` and run it.
 
 ## Loading models
 
-Only load models from a trusted source, XGBoost does not validate them thoroughly.
+`Booster::load_model` and `Booster::load_from_buffer` are `unsafe`: XGBoost does not sanitize
+models, so only load models from a trusted source.  See the
+[security page](https://xgboost.readthedocs.io/en/latest/security.html).

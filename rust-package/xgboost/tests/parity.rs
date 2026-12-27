@@ -33,7 +33,7 @@ fn python_parity() {
             .collect();
 
         // Model trained in Python.
-        let loaded = Booster::load_from_buffer(&read("ubj").unwrap()).unwrap();
+        let loaded = unsafe { Booster::load_from_buffer(&read("ubj").unwrap()) }.unwrap();
         assert_eq!(loaded.predict(&case.data).unwrap().values, expected);
 
         // Model trained here from the same data and parameters.
